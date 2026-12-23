@@ -199,18 +199,18 @@ async function loadPrizes(): Promise<PrizeSettings> {
   };
 }
 
-async function verifyAdmin(name: AdminName, password: string): Promise<boolean> {
-  if (!supabase) {
-    const storedPassword = window.localStorage.getItem(`workopoly-password-${name}`) ?? 'admin2026';
-    return password === storedPassword;
-  }
+function normalizeAdminName(name: string): AdminName | null {
+  const normalized = name.trim().toLowerCase();
+  if (normalized === 'xypken') return 'Xypken';
+  if (normalized === 'sbahbas') return 'sbahbas';
+  return null;
+}
 
-  const { data, error } = await supabase.rpc('verify_admin_login', {
-    p_username: name.toLowerCase(),
-    p_password: password,
-  });
-  if (error) throw new Error('Не удалось проверить вход');
-  return data === true;
+function verifyAdmin(name: string, password: string): boolean {
+  const adminName = normalizeAdminName(name);
+  if (!adminName) return false;
+  const storedPassword = window.localStorage.getItem(`workopoly-password-${adminName}`) ?? 'admin2026';
+  return password === storedPassword;
 }
 
 function fieldToDb(settings: PrizeSettings): Record<string, string> {
@@ -225,11 +225,11 @@ function fieldToDb(settings: PrizeSettings): Record<string, string> {
 }
 
 async function savePrizes(admin: AdminName, currentPassword: string, settings: PrizeSettings, newPassword: string): Promise<void> {
-  if (!supabase) {
-    window.localStorage.setItem('workopoly-prizes', JSON.stringify(settings));
-    if (newPassword) window.localStorage.setItem(`workopoly-password-${admin}`, newPassword);
-    return;
-  }
+  if (!verifyAdmin(admin, currentPassword)) throw new Error('Неверный текущий пароль');
+
+  window.localStorage.setItem('workopoly-prizes', JSON.stringify(settings));
+  if (newPassword) window.localStorage.setItem(`workopoly-password-${admin}`, newPassword);
+  if (!supabase) return;
 
   const { error } = await supabase.rpc('update_game_settings', {
     p_admin_username: admin.toLowerCase(),
@@ -238,7 +238,6 @@ async function savePrizes(admin: AdminName, currentPassword: string, settings: P
     p_new_password: newPassword || null,
   });
   if (error) throw new Error('Не удалось сохранить настройки');
-  window.localStorage.setItem('workopoly-prizes', JSON.stringify(settings));
 }
 
 function App() {
@@ -253,6 +252,17 @@ function App() {
       setPrizes(loaded);
       setIsLoadingPrizes(false);
     });
+
+    const savedAdminSession = window.localStorage.getItem('workopoly-admin-session');
+    if (savedAdminSession) {
+      try {
+        const parsed = JSON.parse(savedAdminSession) as { role?: string; name?: string };
+        const adminName = parsed.role === 'admin' && parsed.name ? normalizeAdminName(parsed.name) : null;
+        if (adminName) setSession({ role: 'admin', name: adminName });
+      } catch {
+        window.localStorage.removeItem('workopoly-admin-session');
+      }
+    }
 
     const savedPlayers = window.localStorage.getItem('workopoly-players');
     if (savedPlayers) {
@@ -292,18 +302,22 @@ function App() {
     setSession({ role: 'worker', name: cleanName, avatar });
   };
 
-  const enterAdmin = async (name: AdminName, password: string) => {
+  const enterAdmin = (name: AdminName, password: string) => {
     setLoginError('');
-    try {
-      const valid = await verifyAdmin(name, password);
-      if (!valid) {
-        setLoginError('Неверный пароль администратора.');
-        return;
-      }
-      setSession({ role: 'admin', name });
-    } catch {
-      setLoginError('Не удалось проверить вход. Попробуй ещё раз.');
+    const adminName = normalizeAdminName(name);
+    if (!adminName || !verifyAdmin(adminName, password)) {
+      setLoginError('Неверный пароль администратора.');
+      return;
     }
+
+    const adminSession: Session = { role: 'admin', name: adminName };
+    window.localStorage.setItem('workopoly-admin-session', JSON.stringify(adminSession));
+    setSession(adminSession);
+  };
+
+  const logout = () => {
+    window.localStorage.removeItem('workopoly-admin-session');
+    setSession(null);
   };
 
   if (isLoadingPrizes) {
@@ -320,7 +334,7 @@ function App() {
           prizes={prizes}
           players={players}
           setPlayers={setPlayers}
-          onLogout={() => setSession(null)}
+          onLogout={logout}
         />
       )}
       {session?.role === 'admin' && (
@@ -328,7 +342,7 @@ function App() {
           admin={session.name as AdminName}
           prizes={prizes}
           setPrizes={setPrizes}
-          onLogout={() => setSession(null)}
+          onLogout={logout}
         />
       )}
     </div>
@@ -341,7 +355,7 @@ function LoginScreen({
   error,
 }: {
   onWorkerLogin: (name: string, avatar: number) => void;
-  onAdminLogin: (name: AdminName, password: string) => Promise<void>;
+  onAdminLogin: (name: AdminName, password: string) => void;
   error: string;
 }) {
   const [mode, setMode] = useState<'worker' | 'admin'>('worker');
@@ -352,14 +366,14 @@ function LoginScreen({
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (mode === 'worker') {
       onWorkerLogin(name, avatar);
       return;
     }
     setIsSubmitting(true);
-    await onAdminLogin(adminName, password);
+    onAdminLogin(adminName, password);
     setIsSubmitting(false);
   };
 
